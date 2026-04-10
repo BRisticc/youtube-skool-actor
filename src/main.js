@@ -1,72 +1,110 @@
 /**
- * Skool YouTube Research Actor  v2.0
+ * Skool YouTube Research Actor  v3.0
  * =====================================
- * Traži Skool videe na YouTubeu, pa minuje comment sekcije za VOC.
- * Sve queries i keywords editabilne iz Input taba. NEMA AI.
+ * Pretražuje YouTube, minuje komentare i opise videa za VOC.
+ * 25 queries, 10 videa/query, 150 komentara/video.
+ * Bolja scroll strategija — čeka network idle pre ekstrakcije.
  */
 
 import { Actor, log } from 'apify';
 import { PuppeteerCrawler, sleep } from 'crawlee';
-import { scoreComment, categorize, extractVocQuotes } from './scorer.js';
 
 await Actor.init();
 
 const input = await Actor.getInput() ?? {};
+
 const {
-  searchQueries       = ['skool community tutorial 2024'],
-  extraSearchQueries  = [],
-  painKeywords        = ["can't", 'not working', 'manually', 'ghost town', 'churn'],
-  maxVideosPerQuery   = 4,
-  maxCommentsPerVideo = 60,
-  minPainScore        = 18,
-  onlySaveQuestions   = false,
-  proxyConfig         = { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] },
+  searchQueries = [
+    // Direktno branded
+    'skool community platform review',
+    'skool.com honest review',
+    'skool vs kajabi which is better',
+    'skool vs circle community platform',
+    'skool vs mighty networks comparison',
+    'skool alternative platforms 2024',
+    // Use cases
+    'how to grow skool community',
+    'skool community engagement tips',
+    'skool membership site setup',
+    'skool games leaderboard explained',
+    'skool affiliate program review',
+    // Pain / problem searches
+    'skool community not growing',
+    'skool members not engaging',
+    'skool platform problems',
+    'online community platform problems',
+    'membership site churn problem',
+    // Influencer / authority
+    'sam ovens skool platform',
+    'alex hormozi skool community',
+    'skool community success story',
+    // Generic community platform (competitors mention Skool)
+    'best online community platform 2024',
+    'kajabi vs skool course platform',
+    'circle so vs skool community',
+    'online course community platform review',
+    'how to build online community 2024',
+    'community platform for course creators',
+  ],
+  maxVideosPerQuery    = 10,
+  maxCommentsPerVideo  = 150,
+  minCommentLength     = 30,
+  proxyConfig          = { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] },
 } = input;
-
-const allQueries = [...new Set([...searchQueries, ...extraSearchQueries])];
-
-log.info('=== Skool YouTube Research Actor v2.0 ===');
-log.info(`Queries: ${allQueries.length} | Pain keywords: ${painKeywords.length}`);
 
 const proxyConfiguration = await Actor.createProxyConfiguration(proxyConfig);
 const seenVideoIds = new Set();
 
 const crawler = new PuppeteerCrawler({
   proxyConfiguration,
-  maxConcurrency:            1,
-  requestHandlerTimeoutSecs: 120,
-  maxRequestRetries:         2,
+  maxConcurrency: 2,
+  requestHandlerTimeoutSecs: 180,
+  maxRequestRetries: 2,
+
   launchContext: {
     launchOptions: {
       headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--window-size=1280,900', '--lang=en-US,en'],
+      args: [
+        '--no-sandbox', '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage', '--disable-gpu',
+        '--window-size=1280,900', '--lang=en-US,en',
+      ],
     },
   },
 
   async requestHandler({ page, request }) {
     const { type, query } = request.userData;
 
+    // Block only images and fonts — keep XHR/fetch for lazy loading
     await page.setRequestInterception(true);
     page.on('request', req => {
-      if (['image', 'font', 'media', 'stylesheet'].includes(req.resourceType())) req.abort();
+      if (['image', 'font'].includes(req.resourceType())) req.abort();
       else req.continue();
     });
     await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
 
-    // ── SEARCH STRANICA ───────────────────────────────────────────────────────
+    // ── SEARCH PAGE ───────────────────────────────────────────────────────────
     if (type === 'search') {
       log.info(`YouTube search: "${query}"`);
 
       try {
-        await page.waitForSelector('ytd-video-renderer a#video-title, ytd-rich-item-renderer a#video-title', { timeout: 25000 });
+        await page.waitForSelector(
+          'ytd-video-renderer a#video-title, ytd-rich-item-renderer a#video-title',
+          { timeout: 30000 }
+        );
       } catch {
-        log.warning(`Nema rezultata za: "${query}"`);
+        log.warning(`No results for: "${query}"`);
         return;
       }
+      // Let JS render more results
+      await sleep(2000);
+      await page.evaluate(() => window.scrollBy(0, 2000));
       await sleep(1500);
 
       const videos = await page.evaluate((maxV) => {
-        const els = document.querySelectorAll('ytd-video-renderer a#video-title, ytd-rich-item-renderer a#video-title');
+        const els = document.querySelectorAll(
+          'ytd-video-renderer a#video-title, ytd-rich-item-renderer a#video-title'
+        );
         const results = [];
         els.forEach((el, i) => {
           if (i >= maxV) return;
@@ -75,110 +113,157 @@ const crawler = new PuppeteerCrawler({
           if (!match) return;
           const card  = el.closest('ytd-video-renderer, ytd-rich-item-renderer');
           const chEl  = card?.querySelector('ytd-channel-name a, .ytd-channel-name yt-formatted-string');
+          const metaEl = card?.querySelector('#video-info span, ytd-video-meta-block #metadata-line span');
           results.push({
-            videoId: match[1],
-            title:   el.textContent.trim(),
-            channel: chEl?.textContent?.trim() ?? '',
+            videoId:  match[1],
+            title:    el.textContent.trim(),
+            channel:  chEl?.textContent?.trim() ?? '',
+            meta:     metaEl?.textContent?.trim() ?? '',
           });
         });
         return results;
       }, maxVideosPerQuery);
 
-      log.info(`  ${videos.length} videa pronađeno`);
+      log.info(`  ${videos.length} videos found`);
 
       for (const v of videos) {
         if (seenVideoIds.has(v.videoId)) continue;
         seenVideoIds.add(v.videoId);
         await Actor.addRequests([{
           url: `https://www.youtube.com/watch?v=${v.videoId}`,
-          userData: { type: 'comments', ...v, searchQuery: query },
+          userData: { type: 'video', ...v, searchQuery: query },
         }]);
       }
     }
 
-    // ── COMMENTS STRANICA ─────────────────────────────────────────────────────
-    else if (type === 'comments') {
-      const { videoId, title: videoTitle, channel, searchQuery } = request.userData;
+    // ── VIDEO PAGE (description + comments) ──────────────────────────────────
+    else if (type === 'video') {
+      const { videoId, title: videoTitle, channel, searchQuery, meta } = request.userData;
       log.info(`  Mining: "${videoTitle?.slice(0, 65)}"`);
 
+      // Wait for video page to load
       try {
-        await page.waitForSelector('h1.ytd-watch-metadata, #title h1', { timeout: 25000 });
+        await page.waitForSelector('h1.ytd-watch-metadata, #title h1, ytd-watch-metadata h1', { timeout: 30000 });
       } catch {
-        log.warning(`  Video page nije učitan: ${videoId}`);
+        log.warning(`  Video page failed: ${videoId}`);
         return;
       }
 
-      // Scroll da triggeruje lazy-load komentara
-      for (let i = 0; i < 7; i++) {
-        await page.evaluate(() => window.scrollBy(0, 750));
-        await sleep(900);
+      // Get video description
+      const description = await page.evaluate(() => {
+        const el = document.querySelector(
+          '#description-inline-expander .content, ytd-text-inline-expander .content, #description .content, #description yt-formatted-string'
+        );
+        return el?.innerText?.trim() ?? '';
+      });
+
+      // Scroll strategy: push past description to trigger comment lazy load
+      await page.evaluate(() => window.scrollTo(0, 600));
+      await sleep(1200);
+      await page.evaluate(() => window.scrollTo(0, 1200));
+      await sleep(1200);
+
+      // Wait for comments to appear
+      let commentsLoaded = false;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          await page.waitForSelector('ytd-comment-thread-renderer', { timeout: 8000 });
+          commentsLoaded = true;
+          break;
+        } catch {
+          await page.evaluate(() => window.scrollBy(0, 800));
+          await sleep(1000);
+        }
       }
 
-      try {
-        await page.waitForSelector('ytd-comment-thread-renderer', { timeout: 25000 });
-      } catch {
-        log.warning(`  Komentari se nisu učitali: ${videoId}`);
+      if (!commentsLoaded) {
+        log.warning(`  Comments not loaded: ${videoId}`);
+        // Still save video description if it mentions Skool
+        if (description && /skool/i.test(description)) {
+          await Actor.pushData({
+            source:       'YouTube',
+            video_id:     videoId,
+            video_title:  videoTitle,
+            channel,
+            meta,
+            search_query: searchQuery,
+            video_url:    `https://youtube.com/watch?v=${videoId}`,
+            description:  description.slice(0, 3000),
+            comment_text: '',
+            comment_type: 'description_only',
+            scraped_at:   new Date().toISOString(),
+          });
+        }
         return;
       }
 
-      // Još malo scroll-a za više komentara
-      for (let i = 0; i < 4; i++) {
-        await page.evaluate(() => window.scrollBy(0, 1000));
-        await sleep(700);
+      // Scroll down to load more comments
+      const scrollRounds = Math.ceil(maxCommentsPerVideo / 20);
+      for (let i = 0; i < scrollRounds; i++) {
+        await page.evaluate(() => window.scrollBy(0, 1500));
+        await sleep(800);
       }
 
-      const rawComments = await page.evaluate((maxC) => {
+      const comments = await page.evaluate((maxC, minLen) => {
         const threads = document.querySelectorAll('ytd-comment-thread-renderer');
         const results = [];
         threads.forEach((el, i) => {
           if (i >= maxC) return;
-          const textEl  = el.querySelector('#content-text');
-          const likeEl  = el.querySelector('#vote-count-middle');
-          const repEl   = el.querySelector('#replies-count');
-          const authEl  = el.querySelector('#author-text span');
-          const text    = textEl?.innerText?.trim() ?? '';
-          if (text.length < 25) return;
+          const textEl   = el.querySelector('#content-text, ytd-expander #content-text');
+          const likeEl   = el.querySelector('#vote-count-middle');
+          const repEl    = el.querySelector('#replies-count, #more-replies');
+          const authEl   = el.querySelector('#author-text span');
+          const text     = textEl?.innerText?.trim() ?? '';
+          if (text.length < minLen) return;
           results.push({
-            text:       text.slice(0, 900),
-            likeCount:  parseInt(likeEl?.innerText?.replace(/\D/g, '') ?? '0') || 0,
-            replyCount: parseInt(repEl?.innerText?.replace(/\D/g, '') ?? '0') || 0,
-            author:     authEl?.innerText?.trim() ?? 'Anonymous',
+            text:        text.slice(0, 1200),
+            like_count:  parseInt(likeEl?.innerText?.replace(/\D/g, '') ?? '0') || 0,
+            reply_count: parseInt(repEl?.innerText?.replace(/\D/g, '') ?? '0') || 0,
+            author:      authEl?.innerText?.trim() ?? 'Anonymous',
+            is_question: text.includes('?'),
           });
         });
         return results;
-      }, maxCommentsPerVideo);
+      }, maxCommentsPerVideo, minCommentLength);
 
-      log.info(`    ${rawComments.length} sirovih komentara`);
+      log.info(`    ${comments.length} comments collected`);
 
-      let saved = 0;
-      for (const comment of rawComments) {
-        const scoring = scoreComment(comment.text, painKeywords);
-        if (scoring.painScore < minPainScore) continue;
-        if (onlySaveQuestions && !scoring.isQuestion) continue;
-
+      // Save each comment as separate record for easy analysis
+      for (const comment of comments) {
         await Actor.pushData({
-          source:           'YouTube',
-          video_id:         videoId,
-          video_title:      videoTitle,
+          source:       'YouTube',
+          video_id:     videoId,
+          video_title:  videoTitle,
           channel,
-          search_query:     searchQuery,
-          video_url:        `https://youtube.com/watch?v=${videoId}`,
-          author:           comment.author,
-          comment_text:     comment.text,
-          like_count:       comment.likeCount,
-          reply_count:      comment.replyCount,
-          is_question:      scoring.isQuestion,
-          problem_category: categorize(comment.text),
-          voc_quotes:       extractVocQuotes(comment.text, painKeywords),
-          pain_score:       scoring.painScore,
-          signal:           scoring.signal,
-          matched_words:    scoring.matchedWords,
-          matched_patterns: scoring.amplifiers,
-          scraped_at:       new Date().toISOString(),
+          meta,
+          search_query: searchQuery,
+          video_url:    `https://youtube.com/watch?v=${videoId}`,
+          description:  description.slice(0, 1000),
+          author:       comment.author,
+          comment_text: comment.text,
+          like_count:   comment.like_count,
+          reply_count:  comment.reply_count,
+          is_question:  comment.is_question,
+          scraped_at:   new Date().toISOString(),
         });
-        saved++;
       }
-      log.info(`    ✓ Sačuvano ${saved} pain komentara`);
+
+      // Also save video-level record with description
+      if (description.length > 50) {
+        await Actor.pushData({
+          source:        'YouTube',
+          video_id:      videoId,
+          video_title:   videoTitle,
+          channel,
+          meta,
+          search_query:  searchQuery,
+          video_url:     `https://youtube.com/watch?v=${videoId}`,
+          description:   description.slice(0, 3000),
+          comment_text:  '',
+          comment_type:  'video_description',
+          scraped_at:    new Date().toISOString(),
+        });
+      }
     }
   },
 
@@ -187,15 +272,13 @@ const crawler = new PuppeteerCrawler({
   },
 });
 
-const requests = allQueries.map(query => ({
+const requests = searchQueries.map(query => ({
   url: `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=CAISAhAB`,
   userData: { type: 'search', query },
 }));
 
-log.info(`Queuing ${requests.length} YouTube pretraga...`);
+log.info(`Starting ${requests.length} YouTube searches...`);
 await crawler.run(requests);
 
-log.info('\n✅ YouTube mining završen.');
-log.info('💡 Dodaj queries: Input → searchQueries ili extraSearchQueries');
-
+log.info('\nDone. Results in Apify Dataset.');
 await Actor.exit();
