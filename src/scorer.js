@@ -1,75 +1,111 @@
 /**
- * scorer.js — YouTube Skool Actor
+ * Comment pain scorer v4 — detektuje problematične komentare za Skool kreatore.
+ * Vraća strukturirani objekat sa score-om, kategorijom i matched patternima.
  */
 
-const SKOOL_AMPLIFIERS = [
-  { pattern: /\d+\s*members?\s*(left|leaving|gone)/i,          weight: 20 },
-  { pattern: /nobody\s+(posts?|engages?|responds?)/i,           weight: 18 },
-  { pattern: /can'?t\s+(collect|find|get|send)\s+email/i,       weight: 16 },
-  { pattern: /hours?\s+(a\s+)?week/i,                           weight: 15 },
-  { pattern: /manually\s+(every|doing|sending)/i,               weight: 14 },
-  { pattern: /skool\s+(doesn'?t|can'?t|has\s+no)/i,            weight: 16 },
-  { pattern: /wish\s+skool\s+(had|would|could)/i,               weight: 14 },
-  { pattern: /after\s+\d+\s+months?\s+still/i,                 weight: 18 },
-  { pattern: /the\s+problem\s+(is|nobody\s+talks)/i,            weight: 15 },
-  { pattern: /40%|50%|60%.*never\s+(came\s+back|return)/i,     weight: 20 },
-  { pattern: /ghost\s+town/i,                                   weight: 18 },
-  { pattern: /rented\s+land/i,                                  weight: 18 },
-  { pattern: /leaky\s+bucket/i,                                 weight: 16 },
+const PAIN_PATTERNS = [
+  // ── Questions (confusion = unresolved creator pain) ──────────────────────────
+  { re: /\?/g,                                            score: 12, cat: 'Question' },
+  { re: /how (do|can|should|would) (i|you|we)\b/i,       score: 18, cat: 'How-To Question' },
+  { re: /is (there|it possible|there a way)\b/i,         score: 20, cat: 'Feature Query' },
+  { re: /does (skool|it|this)\s+(have|support|allow)/i,  score: 22, cat: 'Feature Query' },
+  { re: /can (you|skool|it)\s+(do|export|send|track)/i,  score: 20, cat: 'Capability Query' },
+  { re: /what (is|are|about)\s+the\s+(best|way)/i,       score: 14, cat: 'Best Practice Query' },
+
+  // ── Blockers / not working ───────────────────────────────────────────────────
+  { re: /can'?t\s+\w+/i,                                 score: 25, cat: 'Blocked' },
+  { re: /(doesn'?t|won'?t|can'?t)\s+(work|let|allow|support|track|export)/i, score: 28, cat: 'Not Working' },
+  { re: /not\s+(working|possible|available|supported|there)/i, score: 25, cat: 'Not Working' },
+  { re: /(broken|glitch|bug|error|crash|freeze)/i,       score: 30, cat: 'Technical Issue' },
+  { re: /keeps\s+(crashing|freezing|failing|breaking)/i, score: 28, cat: 'Technical Issue' },
+  { re: /no\s+(way|option|feature|setting|integration)\s+to/i, score: 25, cat: 'Missing Feature' },
+
+  // ── Frustration / sentiment ─────────────────────────────────────────────────
+  { re: /(frustrated|frustrating|annoying|annoyed|nightmare|horrible)/i, score: 28, cat: 'Frustrated' },
+  { re: /(waste|wasted|wasting)\s+(of\s+)?(time|money|\$)/i,             score: 25, cat: 'Waste' },
+  { re: /\$\d+.*month.*wast|\$\d+.*wast/i,                               score: 30, cat: 'Money Waste' },
+  { re: /hours?\s+(a\s+)?(day|week)\s+(doing|on|just)/i,                 score: 28, cat: 'Time Waste' },
+  { re: /(ridiculous|unacceptable|terrible|awful|disaster)/i,            score: 22, cat: 'Negative Sentiment' },
+  { re: /biggest\s+(problem|issue|mistake|regret)/i,                     score: 25, cat: 'Regret' },
+
+  // ── Feature requests / wishes ────────────────────────────────────────────────
+  { re: /(wish|hope|would be nice|should have|needs to|missing)\s+\w+/i, score: 20, cat: 'Feature Request' },
+  { re: /please\s+(add|fix|implement|build|create)/i,                    score: 22, cat: 'Feature Request' },
+  { re: /when will (skool|they|you)\s+(add|fix|build|release)/i,         score: 25, cat: 'Feature Request' },
+  { re: /need(s?)\s+(a|an|the)?\s+(way|feature|option|integration)/i,    score: 20, cat: 'Feature Request' },
+
+  // ── Churn / leaving signals ──────────────────────────────────────────────────
+  { re: /(leaving|left|quit|cancel(l?ed|ing)?|unsubscrib)\s+(skool|platform|community)/i, score: 35, cat: 'Churn' },
+  { re: /(switched|switching|migrat|moved|moving)\s+(to|from|away)/i,    score: 30, cat: 'Migration' },
+  { re: /(back to|returned to|went back|going back to)/i,                score: 28, cat: 'Revert' },
+  { re: /not worth\s+(it|the price|the money|\$)/i,                      score: 28, cat: 'Not Worth It' },
+  { re: /cancel(l?ed)? my\s+(subscription|account|membership)/i,         score: 35, cat: 'Cancelled' },
+
+  // ── Community engagement pain ────────────────────────────────────────────────
+  { re: /ghost\s+town/i,                                                  score: 35, cat: 'Ghost Town' },
+  { re: /nobody\s+(posts?|engages?|responds?|comments?)/i,               score: 32, cat: 'No Engagement' },
+  { re: /members?\s+(aren'?t|not|never|stopped)\s+(posting|engaging|active|coming)/i, score: 32, cat: 'No Engagement' },
+  { re: /lost\s+\d+\s*members?/i,                                         score: 35, cat: 'Member Loss' },
+  { re: /\d+\s*members?\s*(left|leaving|churned|quit)/i,                  score: 35, cat: 'Member Loss' },
+  { re: /(retention|engagement)\s+(problem|issue|dropping|sucks)/i,       score: 28, cat: 'Retention Problem' },
+  { re: /free\s+(members?|tier)\s+(never|don'?t|won'?t)\s+(upgrade|convert|pay)/i, score: 30, cat: 'Conversion Problem' },
+
+  // ── Platform comparisons ─────────────────────────────────────────────────────
+  { re: /(kajabi|circle\.so|mighty networks|teachable|thinkific|discord|gohighlevel)/i, score: 12, cat: 'Competitor Mention' },
+  { re: /vs\s+(kajabi|circle|mighty|teachable|discord|slack)/i,           score: 15, cat: 'Comparison' },
+  { re: /(better|worse|cheaper|more expensive) than\s+(skool|kajabi|circle)/i, score: 18, cat: 'Comparison' },
+
+  // ── Technical integration pain ───────────────────────────────────────────────
+  { re: /(zapier|make\.com|automation|webhook|api)\s+(not|doesn'?t|broken|issue)/i, score: 28, cat: 'Integration Problem' },
+  { re: /(email|crm|activecampaign|mailchimp|ghl|gohighlevel)\s+(integration|connect|sync)/i, score: 18, cat: 'Integration Query' },
+  { re: /can'?t\s+(export|collect|get|find|pull)\s+(email|data|member)/i, score: 30, cat: 'Data Access Problem' },
+  { re: /(analytics|dashboard|metrics|stats)\s+(missing|sucks|bad|limited|basic)/i, score: 25, cat: 'Analytics Problem' },
+  { re: /doing\s+(this|it|everything)\s+manually/i,                       score: 28, cat: 'Manual Work' },
+  { re: /no\s+(automation|auto|automated)/i,                              score: 22, cat: 'No Automation' },
+
+  // ── Skool bonus ──────────────────────────────────────────────────────────────
+  { re: /skool/i,                                                          score: 8,  cat: 'Skool Mention' },
+  { re: /(rented\s+land|black\s+box|leaky\s+bucket)/i,                    score: 25, cat: 'Platform Risk' },
 ];
 
-export const CATEGORIES = {
-  'Onboarding & Engagement':   ['onboard', 'welcome', 'engage', 'nobody posts', 'ghost town', 'new member', 'activate'],
-  'Churn & Retention':         ['churn', 'leaving', 'cancel', 'quit', 'retention', 'drop off', 'losing members'],
-  'Email & CRM Integration':   ['email', 'crm', 'activecampaign', 'ghl', 'mailchimp', 'collect email', 'zapier'],
-  'Platform Limitations':      ['limitation', "can't", 'missing', 'wish skool', 'no way to', 'manually'],
-  'Funnel Architecture':        ['funnel', 'landing page', 'upsell', 'free to paid', 'conversion'],
-  'Automation & Integrations': ['automate', 'automation', 'webhook', 'make.com', 'zapier', 'api'],
-  'Analytics & Reporting':     ['analytics', 'dashboard', 'report', 'metrics', 'stats'],
-};
+const PRAISE_PATTERNS = [
+  /love (this|skool|it)/i, /amazing (platform|community|tool)/i,
+  /best (platform|tool|community)/i, /highly recommend/i,
+  /game changer/i, /changed my (life|business)/i,
+];
 
-export function scoreComment(text, userPainWords) {
-  if (!text) return { painScore: 0, signal: '🔵 Low', isQuestion: false, matchedWords: [], amplifiers: [] };
-  const lower = text.toLowerCase();
-  const matchedWords    = userPainWords.filter(w => lower.includes(w.toLowerCase()));
-  const ampMatches      = SKOOL_AMPLIFIERS.filter(a => a.r ? a.r.test(text) : a.pattern.test(text));
-  const ampScore        = ampMatches.reduce((s, a) => s + a.weight, 0);
-  const bonus =
-    (/skool/i.test(text)  ? 8  : 0) +
-    (text.includes('?')   ? 7  : 0) +
-    (/\d+/.test(text)     ? 5  : 0) +
-    (/\$\d+/.test(text)   ? 10 : 0);
-  const score = Math.min(matchedWords.length * 13 + ampScore + bonus, 100);
-  return {
-    painScore:    score,
-    signal:       score >= 50 ? '🔥 High' : score >= 25 ? '🟡 Medium' : '🔵 Low',
-    isQuestion:   text.includes('?'),
-    matchedWords: matchedWords.slice(0, 6),
-    amplifiers:   ampMatches.map(a => (a.r || a.pattern).source).slice(0, 4),
-  };
-}
-
-export function categorize(text) {
-  const lower = text.toLowerCase();
-  let best = { cat: 'General / Other', score: 0 };
-  for (const [cat, kws] of Object.entries(CATEGORIES)) {
-    const s = kws.filter(kw => lower.includes(kw)).length;
-    if (s > best.score) best = { cat, score: s };
+export function scoreComment(text) {
+  if (!text || text.length < 15) {
+    return { score: 0, signal: 'neutral', categories: [], is_pain: false, is_question: false };
   }
-  return best.cat;
-}
 
-export function extractVocQuotes(text, userPainWords, max = 5) {
-  if (!text) return [];
-  return text
-    .split(/(?<=[.!?])\s+/)
-    .map(s => s.trim())
-    .filter(s => s.length > 28 && s.length < 280)
-    .filter(s => {
-      const lower = s.toLowerCase();
-      return userPainWords.some(w => lower.includes(w.toLowerCase())) ||
-             SKOOL_AMPLIFIERS.some(a => (a.r || a.pattern).test(s)) ||
-             /skool|members?|community/i.test(s);
-    })
-    .slice(0, max);
+  let totalScore = 0;
+  const categories = new Set();
+  const matchedPatterns = [];
+
+  for (const { re, score, cat } of PAIN_PATTERNS) {
+    const matches = text.match(re);
+    if (matches) {
+      totalScore += Math.min(matches.length, 2) * score;
+      categories.add(cat);
+      matchedPatterns.push(cat);
+    }
+  }
+
+  const isPraise = PRAISE_PATTERNS.some(p => p.test(text));
+  if (isPraise && categories.size <= 1) totalScore = Math.max(0, totalScore - 20);
+
+  if (text.length > 200) totalScore += 5;
+  if (text.length > 400) totalScore += 5;
+
+  const clampedScore = Math.min(totalScore, 100);
+
+  return {
+    score:      clampedScore,
+    signal:     clampedScore >= 50 ? 'high_pain' : clampedScore >= 25 ? 'medium_pain' : clampedScore >= 8 ? 'low_signal' : 'neutral',
+    categories: [...new Set(matchedPatterns)].slice(0, 5),
+    is_pain:    clampedScore >= 20,
+    is_question: text.includes('?'),
+    is_praise:  isPraise,
+  };
 }
