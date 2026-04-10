@@ -1,0 +1,108 @@
+{
+  "name": "skool-youtube-research-actor",
+  "version": "2.0.0",
+  "description": "Mines YouTube comment sections under Skool videos for VOC pain language.",
+  "main": "src/main.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/main.js"
+  },
+  "dependencies": {
+    "apify": "^3.7.0",
+    "crawlee": "^3.16.0",
+    "puppeteer": "*"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "apify": {
+    "title": "Skool — YouTube Comment VOC Miner",
+    "description": "Searches YouTube for Skool tutorial/review videos, then mines comment sections for authentic creator pain language. All queries and keywords editable. No AI required.",
+    "version": "2.0.0",
+    "inputSchema": {
+      "title": "Skool YouTube Research",
+      "type": "object",
+      "schemaVersion": 1,
+      "properties": {
+        "searchQueries": {
+          "title": "🔍 YouTube Search Queries",
+          "type": "array",
+          "description": "Šta da traži na YouTubeu. Fokusiraj se na tutorial i review videe — comment sekcije su puni frustriranih pitanja.",
+          "editor": "stringList",
+          "default": [
+            "skool community tutorial 2024",
+            "skool community review honest",
+            "how to set up skool community",
+            "skool email collection members",
+            "skool automation zapier tutorial",
+            "skool member engagement tips",
+            "skool community growth strategies",
+            "skool vs kajabi 2024",
+            "how to get members to engage skool",
+            "skool onboarding new members",
+            "skool churn retention membership",
+            "skool free to paid conversion",
+            "skool crm integration how to",
+            "skool community problems honest review"
+          ]
+        },
+        "extraSearchQueries": {
+          "title": "➕ Extra Search Queries",
+          "type": "array",
+          "description": "Dodaj extra YouTube pretrage bez menjanja defaulta.",
+          "editor": "stringList",
+          "default": []
+        },
+        "painKeywords": {
+          "title": "🚨 Pain Keywords",
+          "type": "array",
+          "description": "Komentari koji sadrže ove reči dobijaju viši pain score.",
+          "editor": "stringList",
+          "default": [
+            "can't", "doesn't work", "not working", "problem", "issue",
+            "frustrated", "struggling", "confused", "help", "broken",
+            "manually", "workaround", "limitation", "missing", "wish",
+            "ghost town", "nobody posts", "churn", "leaving",
+            "no way to", "hours a week", "email", "zapier", "crm"
+          ]
+        },
+        "maxVideosPerQuery": {
+          "title": "🎥 Max Videos Per Query",
+          "type": "integer",
+          "default": 4,
+          "minimum": 1,
+          "maximum": 12
+        },
+        "maxCommentsPerVideo": {
+          "title": "💬 Max Comments Per Video",
+          "type": "integer",
+          "default": 60,
+          "minimum": 10,
+          "maximum": 200
+        },
+        "minPainScore": {
+          "title": "📊 Min Pain Score (0–100)",
+          "type": "integer",
+          "default": 18,
+          "minimum": 0,
+          "maximum": 100
+        },
+        "onlySaveQuestions": {
+          "title": "❓ Samo Pitanja",
+          "type": "boolean",
+          "description": "Sačuvaj samo komentare koji su pitanja (?). Odlično za nalaženje šta ICP aktivno traži.",
+          "default": false
+        },
+        "proxyConfig": {
+          "title": "🔒 Proxy",
+          "type": "object",
+          "editor": "proxy",
+          "default": {
+            "useApifyProxy": true,
+            "apifyProxyGroups": ["RESIDENTIAL"]
+          }
+        }
+      }
+    }
+  }
+}
